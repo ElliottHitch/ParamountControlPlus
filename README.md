@@ -22,13 +22,17 @@ Installation requires Chrome or Edge 111 or later and permission to load unpacke
 | **Keep sharp** | Keeps the highest compatible resolution and bitrate in each group of video tracks. |
 | **Manual** | Uses the selected resolution and the closest offered bitrate. If that resolution is unavailable, the player keeps its original choices. |
 
-Changing quality reloads active playback. If playback fails after the extension narrows the available choices, it can reload once in Auto for that title. The popup labels bitrate values reported by the stream, advertised in the playlist, or estimated from recent video segments.
+Changing quality reloads active playback in the current tab. The extension remembers your last manual selection when you switch modes. If another open tab still plays at its previous setting, the popup prompts you to **Reload player**.
+
+The extension keeps separate choices for different audio tracks, captions, and video formats. If playback fails after the extension narrows the choices, it can reload once in **Auto** for that title. Your saved preference resumes when you open another title.
+
+The popup labels bitrate values reported by the stream, advertised in the playlist, or estimated from recent video segments. **Manual** becomes available when the player requests a playlist with resolution and bitrate information.
 
 ## Privacy and permissions
 
 The extension runs on the HTTPS versions of `www.paramountplus.com` and `paramountplus.com`. Its `storage` permission saves your sidebar, appearance, and quality preferences in your browser profile.
 
-Playback analysis happens in the tab using requests the player already makes. The popup receives resolution and bitrate information. The tab uses session storage to carry the quality setting across reloads. After a playback failure, it stores a fingerprint of the page address alongside the setting to prevent repeated reloads. The extension keeps this information on your device.
+Playback analysis happens in the tab using requests the player already makes. The popup receives resolution and bitrate information. The tab uses session storage to carry the quality setting across reloads. After a playback failure, it stores a fingerprint of the site and page path alongside the setting to prevent repeated reloads. The extension keeps this information on your device.
 
 ## Update or remove
 

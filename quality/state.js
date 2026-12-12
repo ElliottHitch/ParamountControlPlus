@@ -1,37 +1,46 @@
 // Adapted from Paramount Quality+ (ISC). See NOTICE.md.
-export function normalizeConfig(value = {}) {
-  const source = value && typeof value === 'object' ? value : {};
-  const forcedHeight = Number.parseInt(source.forcedHeight, 10);
-  const forcedBandwidth = Number(source.forcedBandwidth);
-  return {
-    forceMax: Boolean(source.forceMax),
-    forcedHeight: Number.isFinite(forcedHeight) && forcedHeight > 0 ? forcedHeight : null,
-    forcedBandwidth: Number.isFinite(forcedBandwidth) && forcedBandwidth > 0 ? forcedBandwidth : null
-  };
-}
+(() => {
+  'use strict';
+  // Chrome runs these files in manifest order. index.js removes the shared exports after startup.
+  function normalizeConfig(value = {}) {
+    const source = value && typeof value === 'object' ? value : {};
+    const forcedHeight = Number.parseInt(source.forcedHeight, 10);
+    const forcedBandwidth = Number(source.forcedBandwidth);
+    return {
+      forceMax: source.forceMax === true,
+      forcedHeight: Number.isFinite(forcedHeight) && forcedHeight > 0 ? forcedHeight : null,
+      forcedBandwidth: Number.isFinite(forcedBandwidth) && forcedBandwidth > 0 ? forcedBandwidth : null
+    };
+  }
 
-let config = normalizeConfig();
+  const auto = normalizeConfig();
+  let config = auto;
+  let recoveryPath = null;
 
-let availableRepresentations = [];
-let streamKey = null;
+  let availableRepresentations = [];
+  let streamKey = null;
 
-export function getConfig() {
-  return config;
-}
+  function getConfig() {
+    return recoveryPath === location.pathname ? auto : config;
+  }
 
-export function setConfig(newConfig) {
-  config = normalizeConfig(newConfig);
-}
+  function setConfig(newConfig) {
+    config = normalizeConfig(newConfig);
+    recoveryPath = newConfig.recovering === true ? location.pathname : null;
+  }
 
-export function getRepresentations() {
-  return availableRepresentations;
-}
+  function getRepresentations() {
+    return availableRepresentations;
+  }
 
-export function setRepresentations(reps, key) {
-  availableRepresentations = reps;
-  streamKey = key;
-}
+  function setRepresentations(reps, key) {
+    availableRepresentations = reps;
+    streamKey = key;
+  }
 
-export function getStreamKey() {
-  return streamKey;
-}
+  function getStreamKey() {
+    return streamKey;
+  }
+
+  window.__PMR_QUALITY_MODULES__ = { getConfig, setConfig, getRepresentations, setRepresentations, getStreamKey };
+})();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Paramount Control+",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "minimum_chrome_version": "111",
   "description": "Unofficial Paramount+ playback controls for hiding the sidebar, choosing video quality, and viewing resolution and bitrate.",
   "icons": {
@@ -27,7 +27,18 @@
         "https://www.paramountplus.com/*",
         "https://paramountplus.com/*"
       ],
-      "js": ["quality/bitrate-meter.js"],
+      "js": [
+        "quality/bitrate-meter.js",
+        "quality/state.js",
+        "quality/config.js",
+        "quality/stream-model.js",
+        "quality/manifest-policy.js",
+        "quality/manifest-parser.js",
+        "quality/url-analysis.js",
+        "quality/recovery-controller.js",
+        "quality/network-hooks.js",
+        "quality/index.js"
+      ],
       "world": "MAIN",
       "run_at": "document_start"
     },
@@ -36,30 +47,12 @@
         "https://www.paramountplus.com/*",
         "https://paramountplus.com/*"
       ],
+      "css": ["content.css"],
       "js": [
         "content.js",
         "quality-bridge.js"
       ],
       "run_at": "document_start"
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "quality/index.js",
-        "quality/config.js",
-        "quality/manifest-parser.js",
-        "quality/manifest-policy.js",
-        "quality/network-hooks.js",
-        "quality/recovery-controller.js",
-        "quality/state.js",
-        "quality/stream-model.js",
-        "quality/url-analysis.js"
-      ],
-      "matches": [
-        "https://www.paramountplus.com/*",
-        "https://paramountplus.com/*"
-      ]
     }
   ]
 }

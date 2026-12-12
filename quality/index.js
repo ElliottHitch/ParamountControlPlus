@@ -1,12 +1,10 @@
 // Adapted from Paramount Quality+ (ISC). See NOTICE.md.
-import { consumePendingConfig, initConfigListener } from './config.js';
-import { analyzeUrl } from './url-analysis.js';
-import { parseManifest } from './manifest-parser.js';
-import { initNetworkHooks } from './network-hooks.js';
+(() => {
+  const { initConfigListener, initNetworkHooks } = window.__PMR_QUALITY_MODULES__;
+  delete window.__PMR_QUALITY_MODULES__;
+  if (window.__PMR_QUALITY_ENGINE__) return;
 
-if (!window.__PMR_QUALITY_ENGINE__) {
+  const configured = initConfigListener();
+  initNetworkHooks(configured);
   window.__PMR_QUALITY_ENGINE__ = true;
-  consumePendingConfig();
-  initConfigListener();
-  initNetworkHooks({ analyzeUrl, parseManifest });
-}
+})();

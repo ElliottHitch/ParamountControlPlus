@@ -11,17 +11,25 @@
 
   function ranges(buffer) {
     try {
-      return Array.from({ length: buffer.buffered.length }, (_, index) =>
-        [buffer.buffered.start(index), buffer.buffered.end(index)]);
+      const buffered = buffer.buffered;
+      return Array.from({ length: buffered.length }, (_, index) =>
+        [buffered.start(index), buffered.end(index)]);
     } catch { return []; }
   }
 
   function addedDuration(before, after) {
-    return after.reduce((total, [start, end]) => {
-      const overlap = before.reduce((covered, [oldStart, oldEnd]) =>
-        covered + Math.max(0, Math.min(end, oldEnd) - Math.max(start, oldStart)), 0);
-      return total + Math.max(0, end - start - overlap);
-    }, 0);
+    let total = 0;
+    let previous = 0;
+    for (const [start, end] of after) {
+      total += end - start;
+      while (previous < before.length && before[previous][0] < end) {
+        const [oldStart, oldEnd] = before[previous];
+        total -= Math.max(0, Math.min(end, oldEnd) - Math.max(start, oldStart));
+        if (oldEnd > end) break;
+        previous++;
+      }
+    }
+    return total;
   }
 
   URL.createObjectURL = function (object) {

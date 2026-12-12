@@ -1,33 +1,34 @@
 // Adapted from Paramount Quality+ (ISC). See NOTICE.md.
-import { normalizeConfig, setConfig } from './state.js';
+(() => {
+  'use strict';
+  const { setConfig } = window.__PMR_QUALITY_MODULES__;
 
-export const PENDING_CONFIG_KEY = 'pmrQualityPendingQualityConfig';
+  function initConfigListener() {
+    const key = 'pmrQualityPendingQualityConfig';
+    let ready;
+    const configured = new Promise(resolve => { ready = resolve; });
+    try {
+      const raw = sessionStorage.getItem(key);
+      if (raw) {
+        sessionStorage.removeItem(key);
+        const pending = JSON.parse(raw);
+        if (pending && typeof pending === 'object' && !pending.recovering) setConfig(pending);
+      }
+    } catch { /* Session storage is optional. */ }
 
-export function consumePendingConfig(storage = null) {
-  try {
-    const configStorage = storage || window.sessionStorage;
-    const rawConfig = configStorage?.getItem(PENDING_CONFIG_KEY);
-    if (!rawConfig) return null;
+    window.addEventListener('message', event => {
+      if (event.source !== window || event.origin !== location.origin || event.data?.type !== 'PMR_QUALITY_CONFIG') return;
+      const value = event.data.payload;
+      if (!value || typeof value !== 'object') return;
+      setConfig({ ...value, recovering: value.recovering && event.data.path === location.pathname });
+      ready();
+      if (window.__PMR_QUALITY_ENGINE__) window.postMessage({ type: 'PMR_QUALITY_READY' }, location.origin);
+    });
 
-    configStorage.removeItem(PENDING_CONFIG_KEY);
-    const config = JSON.parse(rawConfig);
-    if (!config || typeof config !== 'object') return null;
-    const normalized = normalizeConfig(config);
-    setConfig(normalized);
-    return normalized;
-  } catch {
-    return null;
+    // A missing extension bridge must never hold up the player's first fetch.
+    setTimeout(ready, 500);
+    return configured;
   }
-}
 
-// Listen for configuration messages from the extension UI and persist them in
-// module state so manifest selection and network hooks always read the
-// latest settings.
-export function initConfigListener() {
-  window.addEventListener('message', (event) => {
-    if (event.source === window && event.origin === location.origin && event.data?.type === 'PMR_QUALITY_CONFIG' &&
-        event.data.payload && typeof event.data.payload === 'object') {
-      setConfig(event.data.payload);
-    }
-  });
-}
+  Object.assign(window.__PMR_QUALITY_MODULES__, { initConfigListener });
+})();

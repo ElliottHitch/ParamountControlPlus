@@ -25,9 +25,11 @@ let connected = false;
 let saving = false;
 let loaded = false;
 let pollTimer = null;
+let refreshSequence = 0;
 let optionSignature = null;
 let feedback = "";
 let feedbackUntil = 0;
+let saveFailed = false;
 let closed = false;
 
 function mbps(bitsPerSecond) {
@@ -39,8 +41,9 @@ function showNotice(message) {
   ui.notice.hidden = !message;
 }
 
-function setFeedback(message) {
+function setFeedback(message, failed = false) {
   feedback = message;
+  saveFailed = failed;
   feedbackUntil = Date.now() + 20000;
   showNotice(message);
 }
@@ -88,7 +91,7 @@ function renderControls() {
 function renderPlayback(state) {
   ui.connection.textContent = state.injectionError ? "Player controls unavailable" :
     state.playbackDetected ? "Connected to player" : "Waiting for playback";
-  ui.connection.dataset.state = state.injectionError ? "error" : "connected";
+  ui.connection.dataset.state = state.injectionError ? "error" : state.playbackDetected ? "connected" : "waiting";
   ui.resolution.textContent = state.resolution ? `${state.estimated ? "≈ " : ""}${state.resolution}` : "—";
   const measured = state.bitrateSource === "media-estimate" || state.bitrateSource === "media-audio-estimate";
   ui.bitrate.textContent = state.bitrate
@@ -101,27 +104,28 @@ function renderPlayback(state) {
     : bitrateDescription
       ? `${state.decoded ? "" : "Resolution from stream data. "}${bitrateDescription}`
       : state.playbackDetected ? "Measuring bitrate as new video segments arrive." : "Start a video to see stream details.";
-  ui["reload-player"].disabled = false;
+  ui["reload-player"].disabled = saving;
 }
 
 function renderQualityStatus(state) {
   let message = "";
   if (state.injectionError) message = "The quality controller could not load. Reload the Paramount+ page to retry.";
+  else if (state.recoveryBlocked) message = "Playback failed and automatic recovery is unavailable. Select Auto to reload the player.";
   else if (state.recovering) message = "Playback failed after a quality change. Auto is active for this title. Select Auto, then your preferred mode to retry.";
-  else if (settings.qualityMode === "manual" && qualities.length && !state.manualAvailable) {
-    message = `This stream does not offer ${settings.preferredHeight}p. Playing in Auto; your preference is saved.`;
-  } else if (settings.qualityMode === "manual" && !qualities.length) {
-    message = "Waiting for the available qualities. Playback stays in Auto until your saved resolution is offered.";
+  else if (state.policy?.reason === "reload") message = "Reload the player to apply your saved quality preference.";
+  else if (settings.qualityMode === "manual" && qualities.length &&
+      !qualities.some(quality => quality.height === settings.preferredHeight)) {
+    message = `This stream does not offer ${settings.preferredHeight}p. Playing in Auto. Your preference is saved.`;
   } else if (settings.qualityMode !== "auto" && ["unsupported", "malformed"].includes(state.policy?.reason)) {
     message = "This stream does not expose compatible quality choices. Its original player settings are preserved.";
+  } else if (settings.qualityMode === "manual" && !qualities.length) {
+    message = "Waiting for the available qualities. Playback stays in Auto until your saved resolution is offered.";
   } else if (settings.qualityMode !== "auto" && state.policy?.reason === "partial") {
     message = "Your preference applies to compatible video tracks. Other tracks keep their original choices.";
-  } else if (settings.qualityMode !== "auto" && state.policy?.reason === "auto") {
-    message = "Reload the player to apply your saved quality preference.";
   } else if (settings.qualityMode !== "auto" && state.policy?.reason === "waiting") {
     message = "Waiting for a compatible stream manifest. Your preference is saved.";
   } else if (Date.now() < feedbackUntil) message = feedback;
-  showNotice(message);
+  showNotice(saveFailed && Date.now() < feedbackUntil ? feedback : message);
   const modeHint = settings.qualityMode === "max"
     ? "Keep sharp selects the highest compatible quality advertised by this stream."
     : settings.qualityMode === "manual"
@@ -132,7 +136,6 @@ function renderQualityStatus(state) {
 
 function renderState(state) {
   connected = true;
-  if (!saving) settings = { ...settings, ...state.settings };
   qualities = state.qualities || [];
   renderPlayback(state);
   renderControls();
@@ -150,16 +153,18 @@ function renderDisconnected() {
   ui["stats-source"].textContent = "Start a video to see stream details.";
   ui["reload-player"].disabled = true;
   renderControls();
-  showNotice("Preferences are saved for Paramount+. Refresh its page after reloading the extension.");
+  showNotice(Date.now() < feedbackUntil ? feedback :
+    "Preferences are saved for Paramount+. Refresh its page after reloading the extension.");
 }
 
 async function refreshState() {
   if (activeTabId === null || saving) return;
+  const sequence = ++refreshSequence;
   try {
     const state = await chrome.tabs.sendMessage(activeTabId, { type: "PMR_GET_STATE" });
-    if (!saving) state ? renderState(state) : renderDisconnected();
+    if (!closed && !saving && sequence === refreshSequence) state ? renderState(state) : renderDisconnected();
   } catch {
-    if (!saving) renderDisconnected();
+    if (!closed && !saving && sequence === refreshSequence) renderDisconnected();
   }
 }
 
@@ -173,6 +178,7 @@ async function saveQuality(next) {
   saving = true;
   const previous = Object.fromEntries(QUALITY_KEYS.map((key) => [key, settings[key]]));
   settings = { ...settings, ...next };
+  ui["reload-player"].disabled = true;
   ui["quality-mode"].disabled = true;
   ui["preferred-height"].disabled = true;
   ui["preferred-bandwidth"].disabled = true;
@@ -183,21 +189,22 @@ async function saveQuality(next) {
       preferredBandwidth: settings.preferredBandwidth
     };
     await chrome.storage.local.set(selected);
-    if (activeTabId !== null && connected) {
+    if (activeTabId !== null) {
       try {
         const response = await chrome.tabs.sendMessage(activeTabId, {
-          type: "PMR_APPLY_QUALITY", settings: selected, reloadPlayback: true
+          type: "PMR_APPLY_QUALITY", settings: selected
         });
         setFeedback(response?.reloading
           ? "Reloading playback with your selected quality."
           : "Quality saved for the next playback.");
       } catch {
-        setFeedback("Quality saved. Refresh Paramount+ to apply it to this player.");
+        setFeedback(connected ? "Quality saved. Refresh Paramount+ to apply it to this player."
+          : "Quality saved for the next Paramount+ playback.");
       }
     } else setFeedback("Quality saved for the next Paramount+ playback.");
   } catch {
     settings = { ...settings, ...previous };
-    setFeedback("Could not save the preference. Reload the extension and try again.");
+    setFeedback("Could not save the preference. Reload the extension and try again.", true);
   } finally {
     saving = false;
     optionSignature = null;
@@ -224,7 +231,7 @@ function bindPreferenceToggle(id, key, errorMessage) {
     } catch {
       settings[key] = previous;
       renderControls();
-      setFeedback(errorMessage);
+      setFeedback(errorMessage, true);
     } finally {
       control.disabled = false;
     }
@@ -236,12 +243,12 @@ bindPreferenceToggle("dark-mode-toggle", "darkMode", "Could not save the appeara
 
 ui["quality-mode"].addEventListener("change", (event) => {
   const qualityMode = event.target.value;
-  if (qualityMode === "manual") {
-    const preferredHeight = qualities.some((quality) => quality.height === settings.preferredHeight)
-      ? settings.preferredHeight : qualities[0]?.height;
-    if (!preferredHeight) return;
-    void saveQuality({ qualityMode, preferredHeight, preferredBandwidth: null });
-  } else void saveQuality({ qualityMode, preferredHeight: null, preferredBandwidth: null });
+  if (qualityMode === "manual" && !settings.preferredHeight) {
+    const preferredHeight = qualities[0]?.height;
+    if (preferredHeight) void saveQuality({ qualityMode, preferredHeight, preferredBandwidth: null });
+    return;
+  }
+  void saveQuality({ qualityMode });
 });
 
 ui["preferred-height"].addEventListener("change", () => {
@@ -251,7 +258,7 @@ ui["preferred-bandwidth"].addEventListener("change", () => {
   void saveQuality({ qualityMode: "manual", preferredBandwidth: Number(ui["preferred-bandwidth"].value) || null });
 });
 ui["reload-player"].addEventListener("click", async () => {
-  if (activeTabId === null || !connected) return;
+  if (activeTabId === null || !connected || saving) return;
   ui["reload-player"].disabled = true;
   try {
     await chrome.tabs.sendMessage(activeTabId, { type: "PMR_RELOAD_PLAYER" });
@@ -264,7 +271,6 @@ ui["reload-player"].addEventListener("click", async () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   for (const key of Object.keys(DEFAULTS)) {
-    if (saving && QUALITY_KEYS.includes(key)) continue;
     if (key in changes) settings[key] = changes[key].newValue ?? DEFAULTS[key];
   }
   renderControls();
@@ -277,13 +283,13 @@ window.addEventListener("pagehide", () => {
 (async () => {
   try {
     settings = await chrome.storage.local.get(DEFAULTS);
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    activeTabId = tab?.id ?? null;
     loaded = true;
     ui["menu-toggle"].disabled = false;
     ui["dark-mode-toggle"].disabled = false;
     ui["quality-mode"].disabled = false;
     renderControls();
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    activeTabId = tab?.id ?? null;
     if (activeTabId === null) renderDisconnected();
     else void poll();
   } catch {

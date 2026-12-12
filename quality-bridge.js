@@ -7,14 +7,17 @@
   let sample = {};
   let measuredBitrate = null;
   let observationSequence = 0;
-  let recoveryUrl = null;
+  let path = location.pathname;
+  let recovering = false;
+  let recoveryBlocked = false;
   let injectionError = false;
-  let appliedConfig = null;
-  let settingsLoaded = false;
-  let policy = { applied: false, reason: "waiting" };
-  let pendingRecovery = false;
+  let policy = null;
+  let lastChangedConfig = null;
+
+  const startupTimer = setTimeout(() => { injectionError = true; }, 3000);
 
   function positiveNumber(value) {
+    if (typeof value !== "number" && typeof value !== "string") return null;
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? number : null;
   }
@@ -28,18 +31,35 @@
   }
 
   function getConfig() {
-    const recovering = recoveryUrl === location.href;
-    const manual = settings.qualityMode === "manual" && !recovering;
+    const manual = settings.qualityMode === "manual";
     return {
-      forceMax: settings.qualityMode === "max" && !recovering,
+      forceMax: settings.qualityMode === "max",
       forcedHeight: manual ? settings.preferredHeight : null,
-      forcedBandwidth: manual ? settings.preferredBandwidth : null
+      forcedBandwidth: manual ? settings.preferredBandwidth : null,
+      recovering
     };
   }
 
+  function matchesPreference(config) {
+    const desired = getConfig();
+    return config && config.forceMax === desired.forceMax && config.forcedHeight === desired.forcedHeight &&
+      config.forcedBandwidth === desired.forcedBandwidth;
+  }
+
+  function applyConfig() {
+    const payload = getConfig();
+    try {
+      // XHR response getters are synchronous. Seed the next page until storage resolves.
+      if (recovering) sessionStorage.removeItem(PENDING_CONFIG_KEY);
+      else sessionStorage.setItem(PENDING_CONFIG_KEY, JSON.stringify(payload));
+    } catch { /* The current document still receives its settings. */ }
+    window.postMessage({ type: "PMR_QUALITY_CONFIG", payload, path }, location.origin);
+  }
+
   function clearRecovery() {
-    recoveryUrl = null;
-    try { sessionStorage.removeItem(RECOVERY_KEY); } catch { /* In-memory state still clears. */ }
+    recovering = false;
+    recoveryBlocked = false;
+    try { sessionStorage.removeItem(RECOVERY_KEY); } catch { /* Storage can be disabled. */ }
   }
 
   async function pageFingerprint(url) {
@@ -53,82 +73,86 @@
 
   async function restoreRecovery() {
     const url = location.href;
-    const savedSettings = settings;
+    const savedPath = path;
     try {
       const stored = JSON.parse(sessionStorage.getItem(RECOVERY_KEY));
       if (stored === null) return;
-      const page = await pageFingerprint(url);
-      if (url !== location.href || settings !== savedSettings) return;
-      const preference = JSON.stringify(savedSettings);
-      // Older versions saved either 1 or the complete page URL.
-      if (stored === 1 || ((stored.page === page || stored.url === url) && stored.preference === preference)) {
-        recoveryUrl = url;
+      const page = await pageFingerprint(location.origin + savedPath);
+      const preference = JSON.stringify(settings);
+      const samePage = stored.page === page || stored.url === url ||
+        (stored.page && stored.page === await pageFingerprint(url));
+      if (savedPath !== location.pathname) return;
+      if (stored === 1 || (samePage && stored.preference === preference)) {
+        recovering = true;
         if (stored.page !== page) storeRecovery(page, preference);
       } else clearRecovery();
     } catch {
-      if (url === location.href && settings === savedSettings) clearRecovery();
+      if (!recovering) clearRecovery();
     }
   }
 
-  async function recoverPlayback() {
-    if (!settingsLoaded) { pendingRecovery = true; return; }
-    const url = location.href;
-    if (recoveryUrl === url || settings.qualityMode === "auto") return;
-    recoveryUrl = url;
-    applyConfig();
+  async function recoverPlayback(config) {
+    if (recovering || settings.qualityMode === "auto" ||
+        !matchesPreference(lastChangedConfig) || !matchesPreference(config)) return;
+    const savedPath = path;
     const savedSettings = settings;
+    recovering = true;
+    applyConfig();
     try {
-      const page = await pageFingerprint(url);
-      if (url !== location.href || recoveryUrl !== url || settings !== savedSettings) return;
+      const page = await pageFingerprint(location.origin + savedPath);
+      if (savedPath !== location.pathname || !recovering || settings !== savedSettings) return;
       storeRecovery(page, JSON.stringify(savedSettings));
       location.reload();
-    } catch { /* Stay in Auto; without a persistent marker, do not reload. */ }
+    } catch {
+      recoveryBlocked = true;
+    }
   }
 
-  function applyConfig(force = false) {
-    if (!settingsLoaded) return;
-    const next = getConfig();
-    const changed = JSON.stringify(next) !== JSON.stringify(appliedConfig);
-    appliedConfig = next;
-    // Preserve the latest choice for a reload before asynchronous storage loads.
-    try { sessionStorage.setItem(PENDING_CONFIG_KEY, JSON.stringify(appliedConfig)); } catch { /* The page message still applies it. */ }
-    if (changed || force) window.postMessage({ type: "PMR_QUALITY_CONFIG", payload: appliedConfig }, location.origin);
-  }
-
-  function resetStream() {
+  function resetStream(minimumSequence = 0) {
     qualities = [];
     sample = {};
     measuredBitrate = null;
-    observationSequence = 0;
-    policy = { applied: false, reason: "waiting" };
-    if (recoveryUrl !== null && recoveryUrl !== location.href) {
+    observationSequence = minimumSequence;
+    policy = null;
+    lastChangedConfig = null;
+  }
+
+  function updatePage() {
+    if (path === location.pathname) return;
+    path = location.pathname;
+    resetStream();
+    if (recovering) {
       clearRecovery();
       applyConfig();
     }
   }
+  window.navigation?.addEventListener("currententrychange", updatePage);
 
   function normalizeQualities(payload) {
     if (!Array.isArray(payload)) return [];
-    return payload.flatMap((quality) => {
-      if (!quality || typeof quality !== "object") return [];
-      const height = positiveNumber(quality.height);
-      const bandwidth = positiveNumber(quality.bandwidth);
-      return height && bandwidth ? [{ height, bandwidth }] : [];
-    }).sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth).slice(0, 100);
+    const unique = new Map();
+    for (const quality of payload) {
+      const height = positiveNumber(quality?.height);
+      const bandwidth = positiveNumber(quality?.bandwidth);
+      if (height && bandwidth) unique.set(`${height}:${bandwidth}`, { height, bandwidth });
+    }
+    return [...unique.values()].sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth).slice(0, 100);
   }
 
   function getVideo() {
     return Array.from(document.querySelectorAll("video"))
-      .filter((item) => item.readyState >= 2 && item.videoHeight > 0)
+      .filter((item) => !item.ended && !item.error && item.readyState >= 2 && item.videoHeight > 0)
       .sort((a, b) => Number(a.paused) - Number(b.paused) ||
-        b.videoWidth * b.videoHeight - a.videoWidth * a.videoHeight)[0];
+        b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight || b.videoHeight - a.videoHeight)[0];
   }
 
   function getSnapshot() {
     const video = getVideo();
     const decodedHeight = video?.videoHeight || null;
     const matches = qualities.filter((quality) => quality.height === decodedHeight);
-    const freshSample = video?.paused || Date.now() - (sample.timestamp || 0) < 45000;
+    const source = video && (video.currentSrc || video.src);
+    const freshSample = (!sample.source || source === sample.source) &&
+      (video?.paused || Date.now() - (sample.timestamp || 0) < 45000);
     let bitrate = freshSample ? positiveNumber(sample.bitrate) : null;
     let bitrateSource = bitrate ? sample.bitrateSource || "stream" : null;
     const sampleHeight = Number.parseInt(sample.resolution, 10);
@@ -152,41 +176,41 @@
       bitrateSource = measuredBitrate.includesAudio ? "media-audio-estimate" : "media-estimate";
     }
     return {
-      settings,
       qualities,
-      resolution: decodedHeight ? `${decodedHeight}p` : sample.resolution || null,
+      resolution: decodedHeight ? `${decodedHeight}p` : (freshSample && sample.resolution) || null,
       bitrate,
       bitrateSource,
-      estimated: !decodedHeight && Boolean(sample.isEstimated),
+      estimated: !decodedHeight && freshSample && Boolean(sample.isEstimated),
       decoded: Boolean(decodedHeight),
       playbackDetected: Boolean(video),
-      recovering: recoveryUrl === location.href,
-      policy,
-      injectionError,
-      manualAvailable: qualities.some((quality) => quality.height === settings.preferredHeight)
+      recovering,
+      recoveryBlocked,
+      policy: { reason: !policy ? "waiting" : matchesPreference(policy.config) ? policy.reason : "reload" },
+      injectionError
     };
   }
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== location.origin || !event.data) return;
     const { type, payload } = event.data;
-    if (type === "PMR_QUALITY_STREAM_RESET") {
-      resetStream();
+    if (typeof type !== "string" || !type.startsWith("PMR_QUALITY_")) return;
+    updatePage();
+    if (type === "PMR_QUALITY_READY") {
+      injectionError = false;
+      clearTimeout(startupTimer);
+    } else if (type === "PMR_QUALITY_STREAM_RESET") {
+      resetStream(Number.isSafeInteger(payload?.observationSequence) ? payload.observationSequence : 0);
     } else if (type === "PMR_QUALITY_MANIFEST_DATA") {
       qualities = normalizeQualities(payload);
-      applyConfig();
     } else if (type === "PMR_QUALITY_POLICY_DATA") {
-      const config = payload?.config;
-      const current = getConfig();
-      const matchesConfig = config && config.forceMax === current.forceMax &&
-        config.forcedHeight === current.forcedHeight && config.forcedBandwidth === current.forcedBandwidth;
-      if (matchesConfig && ["auto", "unsupported", "partial", "selected", "malformed"].includes(payload.reason)) {
-        policy = { applied: payload.applied === true, reason: payload.reason };
+      if (payload?.config && ["auto", "unsupported", "partial", "selected", "malformed"].includes(payload.reason)) {
+        policy = { config: payload.config, reason: payload.reason };
+        if (payload.changed === true) lastChangedConfig = payload.config;
       }
     } else if (type === "PMR_QUALITY_MEASURED_BITRATE") {
       if (!payload || !positiveNumber(payload.bitrate) || !positiveNumber(payload.timestamp)) return;
       measuredBitrate = { bitrate: positiveNumber(payload.bitrate),
-        timestamp: payload.timestamp, includesAudio: Boolean(payload.includesAudio),
+        timestamp: positiveNumber(payload.timestamp), includesAudio: Boolean(payload.includesAudio),
         sourceUrl: typeof payload.sourceUrl === "string" ? payload.sourceUrl : null };
     } else if (type === "PMR_QUALITY_DATA" || type === "PMR_QUALITY_ACTIVE_QUALITY") {
       if (!payload || typeof payload !== "object") return;
@@ -194,63 +218,57 @@
         if (payload.observationSequence < observationSequence) return;
         observationSequence = payload.observationSequence;
       }
-      sample = { resolution: typeof payload.resolution === "string" ? payload.resolution : null,
+      const video = getVideo();
+      sample = { source: video && (video.currentSrc || video.src),
+        resolution: typeof payload.resolution === "string" && /^\d{1,5}p$/.test(payload.resolution) ? payload.resolution : null,
         bitrate: positiveNumber(payload.bitrate), isEstimated: Boolean(payload.isEstimated),
         timestamp: positiveNumber(payload.timestamp) || Date.now(),
         bitrateSource: payload.bitrateSource === "manifest" ? "manifest" : "stream" };
     } else if (type === "PMR_QUALITY_ORIGINAL_STREAM_RECOVERY") {
-      void recoverPlayback();
+      void initialized.then(() => {
+        if (payload?.path === location.pathname) return recoverPlayback(payload.config);
+      });
     }
+  });
+
+  const initialized = chrome.storage.local.get(DEFAULTS).catch(() => DEFAULTS).then(async saved => {
+    settings = normalizeSettings(saved);
+    await restoreRecovery();
+    applyConfig();
+  });
+
+  function updateSettings(next) {
+    const normalized = normalizeSettings(next);
+    if (JSON.stringify(normalized) === JSON.stringify(settings)) return;
+    settings = normalized;
+    clearRecovery();
+    applyConfig();
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !Object.keys(DEFAULTS).some(key => key in changes)) return;
+    void initialized.then(() => {
+      const next = { ...settings };
+      for (const key of Object.keys(DEFAULTS)) {
+        if (key in changes) next[key] = changes[key].newValue ?? DEFAULTS[key];
+      }
+      updateSettings(next);
+    });
   });
 
   chrome.runtime.onMessage.addListener((request, sender, respond) => {
-    if (request.type === "PMR_GET_STATE") {
-      respond(getSnapshot());
-    } else if (request.type === "PMR_APPLY_QUALITY") {
-      settings = normalizeSettings(request.settings || DEFAULTS);
-      settingsLoaded = true;
-      clearRecovery();
-      policy = { applied: false, reason: "waiting" };
-      applyConfig();
-      // Start with a fresh manifest and let the player initialize its own tracks.
-      const reload = Boolean((request.reloadPlayback || request.reloadLivePlayback) && (getVideo() || qualities.length));
-      respond({ applied: true, reloading: reload });
+    if (!["PMR_GET_STATE", "PMR_APPLY_QUALITY", "PMR_RELOAD_PLAYER"].includes(request?.type)) return;
+    void initialized.then(() => {
+      updatePage();
+      if (request.type === "PMR_GET_STATE") {
+        respond(getSnapshot());
+        return;
+      }
+      if (request.type === "PMR_APPLY_QUALITY") updateSettings(request.settings || DEFAULTS);
+      const reload = request.type === "PMR_RELOAD_PLAYER" || Boolean(getVideo() || qualities.length || lastChangedConfig);
+      respond({ reloading: reload });
       if (reload) location.reload();
-    } else if (request.type === "PMR_RELOAD_PLAYER") {
-      respond({ reloading: true });
-      location.reload();
-    }
+    });
+    return true;
   });
-
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !Object.keys(DEFAULTS).some((key) => key in changes)) return;
-    const previous = JSON.stringify(settings);
-    for (const key of Object.keys(DEFAULTS)) {
-      if (key in changes) settings[key] = changes[key].newValue ?? DEFAULTS[key];
-    }
-    settings = normalizeSettings(settings);
-    if (JSON.stringify(settings) === previous) return;
-    clearRecovery();
-    applyConfig();
-  });
-
-  chrome.storage.local.get(DEFAULTS, async (saved = DEFAULTS) => {
-    if (settingsLoaded) return;
-    settings = normalizeSettings(saved);
-    await restoreRecovery();
-    settingsLoaded = true;
-    applyConfig();
-    if (pendingRecovery) {
-      pendingRecovery = false;
-      void recoverPlayback();
-    }
-  });
-
-  const script = document.createElement("script");
-  script.type = "module";
-  script.src = chrome.runtime.getURL("quality/index.js");
-  script.onload = () => { applyConfig(true); script.remove(); };
-  script.onerror = () => { injectionError = true; script.remove(); };
-  if (document.documentElement) document.documentElement.append(script);
-  else document.addEventListener("DOMContentLoaded", () => document.documentElement.append(script), { once: true });
 })();
